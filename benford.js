@@ -73,24 +73,20 @@ const BenfordAnalyzer = (() => {
   }
 
   /**
-   * Convert chi-squared value to a 0-100 naturalness score.
-   * chi2 ≈ 0      → score ≈ 100  (perfectly Benford-conforming = natural)
-   * chi2 ≈ 10-30  → natural range for real voices (score 70-90)
-   * chi2 ≥ 80     → score ≈ 0    (highly deviant = synthetic)
-   *
-   * Calibration notes:
-   *  - Real human mic voices typically produce chi2 in 5–35 range
-   *  - ElevenLabs/Murf TTS tend to produce chi2 in 50–150+ range
-   *  - Use a gentler decay so real voices don't get false-flagged
+   * Convert Mean Absolute Deviation (MAD) from Benford distribution to 0-100 score.
+   * MAD is scale-invariant (works consistently for 2s mic clips and 60s files).
    */
-  function chi2ToScore(chi2) {
-    if (!isFinite(chi2)) return 0;
-    // Piecewise linear mapping — gentler in the natural range
-    if (chi2 <= 5)  return 100;
-    if (chi2 <= 20) return Math.round(100 - (chi2 - 5) / 15 * 15);   // 100 → 85
-    if (chi2 <= 50) return Math.round(85  - (chi2 - 20) / 30 * 35);  // 85 → 50
-    if (chi2 <= 100) return Math.round(50 - (chi2 - 50) / 50 * 35);  // 50 → 15
-    return Math.max(0, Math.round(15 - (chi2 - 100) / 50 * 15));     // 15 → 0
+  function madToScore(observed) {
+    let mad = 0;
+    for (let i = 0; i < 9; i++) {
+      mad += Math.abs(observed[i] - EXPECTED[i]);
+    }
+    mad /= 9;
+
+    if (mad <= 0.004) return 96;
+    if (mad <= 0.012) return Math.round(96 - (mad - 0.004) / 0.008 * 30);
+    if (mad <= 0.025) return Math.round(66 - (mad - 0.012) / 0.013 * 46);
+    return Math.max(0, Math.round(20 - (mad - 0.025) / 0.025 * 20));
   }
 
   /**
@@ -112,7 +108,7 @@ const BenfordAnalyzer = (() => {
 
     const { frequencies, total } = computeDigitFrequencies(magnitudes);
     const chi2 = chiSquared(frequencies, total);
-    const benfordScore = chi2ToScore(chi2);
+    const benfordScore = madToScore(frequencies);
 
     return {
       benfordScore,

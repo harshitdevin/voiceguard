@@ -16,7 +16,7 @@ const RealtimeProcessor = (() => {
     fftSize:          2048,
     chunkSize:        2048,   // ScriptProcessor buffer size
     accumulateTarget: 32768,  // ~0.75s @ 44.1kHz — more data = more accurate
-    rollingInterval:  1200,   // ms between analysis updates (more stable)
+    rollingInterval:  2000,   // ms between analysis updates (prevents request pileup)
     minDurationSec:   3.0,    // wait 3s before first analysis (need enough pitched frames)
     waveColor:        '#2563eb',
     waveBackground:   '#ffffff',
@@ -29,6 +29,7 @@ const RealtimeProcessor = (() => {
   let sourceNode      = null;
   let stream          = null;
   let isRunning       = false;
+  let isAnalyzing     = false;
   let waveCanvas      = null;
   let waveCtx         = null;
   let animFrameId     = null;
@@ -114,7 +115,36 @@ const RealtimeProcessor = (() => {
     }
   }
 
+  function encodeWavBlob(samples, sampleRate) {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    let offset = 44;
+    for (let i = 0; i < samples.length; i++, offset += 2) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([view], { type: 'audio/wav' });
+  }
+
   async function runAnalysisOnAccumulated() {
+    if (!audioCtx || isAnalyzing) return;
+    isAnalyzing = true;
     const sampleRate = audioCtx.sampleRate;
     const pcm = Float32Array.from(accumulatedPCM.slice(-Math.min(accumulatedPCM.length, sampleRate * 8)));
 
@@ -123,20 +153,47 @@ const RealtimeProcessor = (() => {
       accumulatedPCM = accumulatedPCM.slice(-sampleRate * 10);
     }
 
-    // Wrap in an AudioBuffer
-    const tmpCtx = new OfflineAudioContext(1, pcm.length, sampleRate);
-    const buf    = tmpCtx.createBuffer(1, pcm.length, sampleRate);
-    buf.copyToChannel(pcm, 0);
+    // Silence check
+    let maxAmp = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const v = Math.abs(pcm[i]);
+      if (v > maxAmp) maxAmp = v;
+    }
+    if (maxAmp < 0.01) {
+      isAnalyzing = false;
+      return;
+    }
 
     try {
       emit('analysisStart');
-      const result = await VoiceAnalyzer.analyze(buf, (msg, pct) => emit('progress', msg, pct));
-      emit('result', result);
+      // Try Python librosa + neural backend first for higher accuracy
+      let result = null;
+      try {
+        const wavBlob = encodeWavBlob(pcm, sampleRate);
+        const form = new FormData();
+        form.append('file', wavBlob, 'mic_capture.wav');
+        const apiBase = (typeof window !== 'undefined' && window.VOICEGUARD_API) ? window.VOICEGUARD_API : 'http://localhost:5001';
+        const resp = await fetch(apiBase + '/analyze', { method: 'POST', body: form });
+        if (resp.ok) {
+          result = await resp.json();
+        }
+      } catch (_) {
+        // Backend unreachable; fall back to client-side JS analyzer
+      }
+
+      if (!result) {
+        const tmpCtx = new OfflineAudioContext(1, pcm.length, sampleRate);
+        const buf    = tmpCtx.createBuffer(1, pcm.length, sampleRate);
+        buf.copyToChannel(pcm, 0);
+        result = await VoiceAnalyzer.analyze(buf, (msg, pct) => emit('progress', msg, pct));
+      }
+      if (isRunning) emit('result', result);
     } catch (err) {
-      // Not enough data yet — silently ignore
       if (!err.message.includes('too short') && !err.message.includes('silence')) {
         emit('error', err.message);
       }
+    } finally {
+      isAnalyzing = false;
     }
   }
 
@@ -149,7 +206,14 @@ const RealtimeProcessor = (() => {
     waveCtx    = canvasEl.getContext('2d');
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+        video: false,
+      });
     } catch (err) {
       emit('error', 'Microphone access denied: ' + err.message);
       return;
@@ -181,6 +245,7 @@ const RealtimeProcessor = (() => {
     if (!isRunning) return;
 
     isRunning = false;
+    isAnalyzing = false;
     cancelAnimationFrame(animFrameId);
 
     if (scriptNode) { scriptNode.disconnect(); scriptNode.onaudioprocess = null; }

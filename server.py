@@ -39,8 +39,18 @@ import numpy as np
 import scipy.signal
 import scipy.stats
 import librosa
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
+
+try:
+    import torch
+    from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
+    HAS_NEURAL = True
+except ImportError:
+    HAS_NEURAL = False
+
+MODEL_ID = "Hemgg/Deepfake-audio-detection"
+_NEURAL_CACHE: dict[str, Any] = {"fe": None, "model": None, "failed": False}
 
 app = Flask(__name__)
 CORS(app)
@@ -60,13 +70,14 @@ WEIGHTS = {
 }
 
 VERDICTS = [
-    (35,  "AI Cloned",        "verdict-ai"),
+    (40,  "AI Cloned",        "verdict-ai"),
     (60,  "Likely Synthetic", "verdict-synthetic"),
-    (80,  "Uncertain",        "verdict-uncertain"),
+    (75,  "Uncertain",        "verdict-uncertain"),
     (100, "Genuine Voice",    "verdict-genuine"),
 ]
 
 MAX_DURATION_S = 120  # cap at 2 minutes to keep analysis fast
+TARGET_SR = 22050     # normalize sample rate across mic (48kHz) and files (16-44.1kHz)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -80,16 +91,33 @@ def coeff_variation(arr: np.ndarray) -> float:
     return float(np.std(arr) / m) if m != 0 else 0.0
 
 
+def extract_voiced(y: np.ndarray, sr: int) -> np.ndarray:
+    """Strip silence/background gaps via Voice Activity Detection (VAD) and peak-normalize."""
+    intervals = librosa.effects.split(y, top_db=25, frame_length=1024, hop_length=256)
+    if len(intervals) > 0:
+        voiced = np.concatenate([y[s:e] for s, e in intervals])
+        if voiced.size >= sr * 0.5:
+            y = voiced
+    peak = float(np.max(np.abs(y))) if y.size > 0 else 0.0
+    if peak > 1e-6:
+        y = y / peak
+    return y
+
+
 # ── Benford's Law ─────────────────────────────────────────────────────────────
 
 def benford_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
-    """Apply Benford's Law to STFT magnitudes."""
-    stft = np.abs(librosa.stft(y, n_fft=2048, hop_length=512))
-    magnitudes = stft.flatten()
-    magnitudes = magnitudes[magnitudes > 1e-8]
+    """Apply Benford's Law to voiced-speech STFT magnitudes (80 Hz - 7.5 kHz) using scale-invariant MAD."""
+    stft_full = np.abs(librosa.stft(y, n_fft=2048, hop_length=512))
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
+    speech_mask = (freqs >= 80) & (freqs <= 7500)
+    stft = stft_full[speech_mask, :]
 
-    if magnitudes.size < 50:
-        return {"benfordScore": 50, "chi2": 0.0, "valid": False}
+    magnitudes = stft.flatten()
+    magnitudes = magnitudes[magnitudes > 1e-6]
+
+    if magnitudes.size < 100:
+        return {"benfordScore": 50, "chi2": 0.0, "mad": 0.0, "valid": False}
 
     # First significant digit
     exps   = np.floor(np.log10(magnitudes)).astype(int)
@@ -98,7 +126,7 @@ def benford_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
     digits = digits[(digits >= 1) & (digits <= 9)]
 
     if digits.size == 0:
-        return {"benfordScore": 50, "chi2": 0.0, "valid": False}
+        return {"benfordScore": 50, "chi2": 0.0, "mad": 0.0, "valid": False}
 
     observed = np.array([(digits == d).sum() / digits.size for d in range(1, 10)])
     expected = np.array([math.log10(1 + 1 / d) for d in range(1, 10)])
@@ -108,11 +136,23 @@ def benford_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
         f_exp=expected * digits.size,
     ).statistic)
 
-    score = clamp(round(100 * math.exp(-chi2_stat / 30)))
+    # Nigrini's Mean Absolute Deviation (MAD) — invariant to audio length
+    mad = float(np.mean(np.abs(observed - expected)))
+
+    # MAD calibration: <0.006 close conformity (88-100), 0.006-0.015 acceptable (55-88), >0.025 nonconforming (<30)
+    if mad <= 0.004:
+        score = 96.0
+    elif mad <= 0.012:
+        score = 96.0 - (mad - 0.004) / 0.008 * 30.0
+    elif mad <= 0.025:
+        score = 66.0 - (mad - 0.012) / 0.013 * 46.0
+    else:
+        score = max(0.0, 20.0 - (mad - 0.025) / 0.025 * 20.0)
 
     return {
-        "benfordScore": score,
-        "chi2":         round(chi2_stat, 4),
+        "benfordScore": int(clamp(round(score))),
+        "chi2":         round(chi2_stat, 2),
+        "mad":          round(mad, 5),
         "observed":     observed.tolist(),
         "expected":     expected.tolist(),
         "total":        int(digits.size),
@@ -197,36 +237,49 @@ def pitch_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
 # ── Noise Floor ───────────────────────────────────────────────────────────────
 
 def noise_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
-    stft    = np.abs(librosa.stft(y, n_fft=4096, hop_length=2048))
-    n_freqs = stft.shape[0]
-    nyquist = sr / 2
+    """Analyze noise floor variation, HNR via HPSS, and high-frequency vocoder artifacts."""
+    stft_c  = librosa.stft(y, n_fft=2048, hop_length=512)
+    stft    = np.abs(stft_c)
+    freqs   = librosa.fft_frequencies(sr=sr, n_fft=2048)
 
     # Noise floor per frame = 10th percentile
     noise_floors = np.percentile(stft, 10, axis=0)
     nf_cv        = coeff_variation(noise_floors) if noise_floors.size > 1 else 0.0
 
-    # High-frequency ratio (>8 kHz)
-    hf_bin    = int(8000 / nyquist * n_freqs)
-    hf_energy = float(stft[hf_bin:, :].sum())
+    # High-frequency ratio (>6 kHz at 22.05kHz SR)
+    hf_mask   = freqs >= 6000
+    hf_energy = float(stft[hf_mask, :].sum())
     tot_energy= float(stft.sum())
     hf_ratio  = hf_energy / tot_energy if tot_energy > 0 else 0.0
 
-    if nf_cv < 0.05:
-        score = 15
-    elif nf_cv < 0.3:
-        score = clamp(15 + (nf_cv - 0.05) / 0.25 * 55, 15, 70)
-    else:
-        score = clamp(70 + (nf_cv - 0.3) / 0.7 * 25, 70, 95)
+    # Harmonics-to-Noise Ratio proxy via HPSS
+    y_harm, y_perc = librosa.effects.hpss(y)
+    harm_e = float(np.sum(y_harm ** 2)) + 1e-9
+    noise_e = float(np.sum((y - y_harm) ** 2)) + 1e-9
+    hnr_db = 10.0 * math.log10(harm_e / noise_e)
 
-    if hf_ratio < 0.01:
-        score = max(score - 15, 0)
-    if hf_ratio > 0.25:
-        score = min(score + 10, 100)
+    # Score noise floor CV
+    if nf_cv < 0.05:
+        score = 20.0
+    elif nf_cv < 0.25:
+        score = clamp(20.0 + (nf_cv - 0.05) / 0.20 * 45.0, 20.0, 65.0)
+    else:
+        score = clamp(65.0 + (nf_cv - 0.25) / 0.75 * 30.0, 65.0, 95.0)
+
+    # Natural speech HNR is typically 3–18 dB; overly clean (>22 dB) or synthetic (<0 dB) is suspicious
+    if hnr_db > 22.0:
+        score = max(score - 20.0, 10.0)
+    elif 4.0 <= hnr_db <= 16.0:
+        score = min(score + 10.0, 95.0)
+
+    if hf_ratio < 0.005:
+        score = max(score - 15.0, 5.0)
 
     return {
-        "noiseScore":    clamp(score),
+        "noiseScore":    int(clamp(round(score))),
         "noiseFloorCV":  round(nf_cv, 4),
         "hfEnergyRatio": round(hf_ratio, 4),
+        "hnrDb":         round(hnr_db, 2),
     }
 
 
@@ -295,11 +348,65 @@ def rhythm_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
     }
 
 
+# ── Neural Deepfake Classifier ────────────────────────────────────────────────
+
+def get_deepfake_model():
+    """Lazily load and cache the pretrained Wav2Vec2 deepfake audio classifier."""
+    if not HAS_NEURAL or _NEURAL_CACHE["failed"]:
+        return None, None
+    if _NEURAL_CACHE["model"] is None:
+        try:
+            log.info("Loading deepfake detection model: %s", MODEL_ID)
+            _NEURAL_CACHE["fe"] = AutoFeatureExtractor.from_pretrained(MODEL_ID)
+            _NEURAL_CACHE["model"] = AutoModelForAudioClassification.from_pretrained(MODEL_ID)
+            _NEURAL_CACHE["model"].eval()
+            log.info("Deepfake detection model loaded.")
+        except Exception as exc:
+            log.warning("Could not load neural model (%s); using DSP-only mode.", exc)
+            _NEURAL_CACHE["failed"] = True
+            return None, None
+    return _NEURAL_CACHE["fe"], _NEURAL_CACHE["model"]
+
+
+def neural_deepfake_analysis(y: np.ndarray, sr: int) -> dict[str, Any]:
+    """Run pretrained Wav2Vec2 deepfake classifier on 16kHz audio (up to 15s)."""
+    fe, model = get_deepfake_model()
+    if fe is None or model is None:
+        return {"available": False}
+
+    y16 = librosa.resample(y, orig_sr=sr, target_sr=16000) if sr != 16000 else y
+    max_samples = 16000 * 15
+    if y16.size > max_samples:
+        y16 = y16[:max_samples]
+
+    inputs = fe(y16.astype(np.float32), sampling_rate=16000, return_tensors="pt", padding=True)
+    with torch.no_grad():
+        logits = model(**inputs).logits
+        probs = torch.softmax(logits, dim=-1)[0].tolist()
+
+    id2label = {int(k): str(v).lower() for k, v in model.config.id2label.items()}
+    real_prob = 0.5
+    fake_prob = 0.5
+    for idx, label in id2label.items():
+        if any(tok in label for tok in ("real", "bonafide", "genuine", "human")):
+            real_prob = float(probs[idx])
+        elif any(tok in label for tok in ("fake", "spoof", "ai")):
+            fake_prob = float(probs[idx])
+
+    return {
+        "available":   True,
+        "neuralScore": int(clamp(round(real_prob * 100))),
+        "realProb":    round(real_prob, 4),
+        "fakeProb":    round(fake_prob, 4),
+        "model":       MODEL_ID,
+    }
+
+
 # ── Overall Score & Verdict ───────────────────────────────────────────────────
 
 def compute_overall(scores: dict) -> int:
     pitch_avg = round((scores["pitch"]["jitterScore"] + scores["pitch"]["shimmerScore"]) / 2)
-    total = (
+    dsp_score = (
         scores["benford"]["benfordScore"]     * WEIGHTS["benford"]  +
         scores["spectral"]["smoothnessScore"] * WEIGHTS["spectral"] +
         pitch_avg                              * WEIGHTS["pitch"]    +
@@ -307,6 +414,12 @@ def compute_overall(scores: dict) -> int:
         scores["formant"]["formantScore"]      * WEIGHTS["formant"]  +
         scores["rhythm"]["rhythmScore"]        * WEIGHTS["rhythm"]
     )
+    neural = scores.get("neural", {})
+    if neural.get("available"):
+        # Blend neural deepfake classifier (65%) with explainable DSP/Benford forensics (35%)
+        total = 0.65 * neural["neuralScore"] + 0.35 * dsp_score
+    else:
+        total = dsp_score
     return int(clamp(round(total)))
 
 
@@ -321,14 +434,22 @@ def build_report(scores: dict, overall: int, verdict_label: str) -> str:
     lines = [
         f"Overall authenticity score: {overall}/100 — {verdict_label}",
         "",
-        f"Benford's Law: score {scores['benford']['benfordScore']}, χ² = {scores['benford']['chi2']}",
+    ]
+    neural = scores.get("neural", {})
+    if neural.get("available"):
+        lines.append(
+            f"Neural Deepfake Classifier: real={neural['realProb']*100:.1f}%, "
+            f"fake={neural['fakeProb']*100:.1f}% (score {neural['neuralScore']})"
+        )
+    lines.extend([
+        f"Benford's Law: score {scores['benford']['benfordScore']}, MAD = {scores['benford'].get('mad', '—')}, χ² = {scores['benford']['chi2']}",
         f"Spectral Smoothness: score {scores['spectral']['smoothnessScore']}, flux CV = {scores['spectral']['cvFlux']}",
         f"Pitch Jitter: {scores['pitch'].get('jitterPct')}% (score {scores['pitch']['jitterScore']})",
         f"Amplitude Shimmer: {scores['pitch'].get('shimmerPct')}% (score {scores['pitch']['shimmerScore']})",
-        f"Noise Floor: score {scores['noise']['noiseScore']}, HF ratio = {scores['noise']['hfEnergyRatio']}",
+        f"Noise Floor: score {scores['noise']['noiseScore']}, HNR = {scores['noise'].get('hnrDb', '—')} dB, HF ratio = {scores['noise']['hfEnergyRatio']}",
         f"Formant Analysis: score {scores['formant']['formantScore']}, CV = {scores['formant']['formantCV']}",
         f"Rhythm & Pauses: score {scores['rhythm']['rhythmScore']}, pauses = {scores['rhythm']['pauseCount']}",
-    ]
+    ])
     return "\n".join(lines)
 
 
@@ -350,7 +471,7 @@ def analyze():
         tmp_path = tmp.name
 
     try:
-        y, sr = librosa.load(tmp_path, sr=None, mono=True, duration=MAX_DURATION_S)
+        y, sr = librosa.load(tmp_path, sr=TARGET_SR, mono=True, duration=MAX_DURATION_S)
     except Exception as exc:
         os.unlink(tmp_path)
         return jsonify({"error": f"Could not decode audio: {exc}"}), 422
@@ -364,14 +485,21 @@ def analyze():
     if duration < 1.0:
         return jsonify({"error": "Audio too short — minimum 1 second required"}), 422
 
+    if float(np.max(np.abs(y))) < 1e-4:
+        return jsonify({"error": "Audio appears to be silence — no signal detected"}), 422
+
     log.info("Analysing %.1f s @ %d Hz: %s", duration, sr, f.filename)
 
+    # Use VAD-trimmed & normalized speech for spectral/pitch/Benford, full y for rhythm pauses
+    y_voiced = extract_voiced(y, sr)
+
     scores = {
-        "benford":  benford_analysis(y, sr),
-        "spectral": spectral_smoothness(y, sr),
-        "pitch":    pitch_analysis(y, sr),
-        "noise":    noise_analysis(y, sr),
-        "formant":  formant_analysis(y, sr),
+        "neural":   neural_deepfake_analysis(y, sr),
+        "benford":  benford_analysis(y_voiced, sr),
+        "spectral": spectral_smoothness(y_voiced, sr),
+        "pitch":    pitch_analysis(y_voiced, sr),
+        "noise":    noise_analysis(y_voiced, sr),
+        "formant":  formant_analysis(y_voiced, sr),
         "rhythm":   rhythm_analysis(y, sr),
     }
 
@@ -395,10 +523,31 @@ def analyze():
     })
 
 
+STATIC_DIR = os.path.dirname(os.path.abspath(__file__))
+ALLOWED_STATIC = {
+    "index.html", "benford.js", "analyzer.js", "realtime.js",
+    "call.js", "manifest.json", "sw.js",
+}
+
+
+@app.route("/", methods=["GET"])
+def serve_index():
+    return send_from_directory(STATIC_DIR, "index.html")
+
+
+@app.route("/<path:filename>", methods=["GET"])
+def serve_static(filename: str):
+    if filename in ALLOWED_STATIC:
+        return send_from_directory(STATIC_DIR, filename)
+    return jsonify({"error": "Not found"}), 404
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"})
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001, debug=False)
+    get_deepfake_model()
+    port = int(os.environ.get("PORT", 5001))
+    app.run(host="0.0.0.0", port=port, debug=False)

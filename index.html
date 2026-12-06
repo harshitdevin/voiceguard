@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1a1a1a" />
+  <link rel="manifest" href="manifest.json" />
   <title>VoiceGuard — AI Voice Detector</title>
   <style>
     /* ── Reset & Base ─────────────────────────────────────────── */
@@ -136,7 +138,7 @@
       transition: background .15s, color .15s;
     }
 
-    .tab-btn:first-child { border-right: 1px solid var(--border); }
+    .tab-btn:not(:last-child) { border-right: 1px solid var(--border); }
 
     .tab-btn.active {
       background: var(--text);
@@ -145,6 +147,168 @@
 
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
+
+    /* ── Live Call Interface ──────────────────────────────────── */
+    .call-setup-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .call-field label {
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+
+    .call-input, .call-select {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.85rem;
+      color: var(--text);
+      background: var(--bg);
+      font-family: inherit;
+    }
+
+    .call-ringing-card, .call-active-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      background: var(--bg);
+      display: none;
+    }
+
+    .call-ringing-card.visible, .call-active-card.visible {
+      display: block;
+    }
+
+    .call-caller-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .call-caller-meta {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .call-avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: var(--text);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 600;
+      font-size: 0.95rem;
+      flex-shrink: 0;
+    }
+
+    .call-caller-name {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .call-caller-sub {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .call-shield-pill {
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-muted);
+    }
+
+    .call-shield-pill.monitoring {
+      border-color: #bbf7d0;
+      background: #f0fdf4;
+      color: var(--success);
+    }
+
+    .call-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+
+    .btn-accept {
+      background: var(--success);
+      color: #fff;
+    }
+
+    .btn-accept:hover { opacity: 0.92; }
+
+    /* Pop-up alert banner shown during active call */
+    .call-alert-popup {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: #fff;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .call-alert-popup.visible { display: flex; }
+    .call-alert-popup.genuine { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+    .call-alert-popup.uncertain { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+    .call-alert-popup.danger { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+
+    .call-alert-title { font-size: 0.88rem; font-weight: 700; }
+    .call-alert-detail { font-size: 0.8rem; margin-top: 2px; opacity: 0.9; }
+
+    .call-log-list {
+      margin-top: 12px;
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      max-height: 120px;
+      overflow-y: auto;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .call-log-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 3px 0;
+    }
+
+    #callWaveCanvas {
+      width: 100%;
+      height: 64px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: block;
+    }
+
+    @media (max-width: 580px) {
+      .call-setup-grid { grid-template-columns: 1fr; }
+    }
 
     /* ── Upload Zone ──────────────────────────────────────────── */
     .drop-zone {
@@ -551,11 +715,103 @@
 
     .meta-item span { font-weight: 600; color: var(--text); }
 
-    /* ── Responsive ───────────────────────────────────────────── */
+    /* ── Responsive & Hybrid Mobile View ──────────────────────── */
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .view-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+
+    .view-btn {
+      border: none;
+      background: transparent;
+      padding: 4px 10px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .view-btn.active {
+      background: var(--text);
+      color: #fff;
+    }
+
+    body.mobile-view .page-wrap {
+      max-width: 410px;
+      margin: 20px auto;
+      padding: 0 14px 40px;
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      background: var(--bg);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+    }
+
+    body.mobile-view header { padding: 18px 0 14px; }
+    body.mobile-view .card { padding: 16px 14px; }
+    body.mobile-view .call-setup-grid { grid-template-columns: 1fr; }
+    body.mobile-view .methods-grid { grid-template-columns: 1fr; }
+
+    /* Minimalist corner dot indicator on active call screen */
+    .call-active-card { position: relative; }
+
+    .call-corner-status {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #fff;
+      border: 1px solid var(--border);
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .call-corner-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #9ca3af;
+      display: inline-block;
+    }
+
+    .call-corner-status.genuine {
+      border-color: #bbf7d0;
+      background: #f0fdf4;
+      color: #166534;
+    }
+    .call-corner-status.genuine .call-corner-dot {
+      background: var(--success);
+    }
+
+    .call-corner-status.danger {
+      border-color: #fecaca;
+      background: #fef2f2;
+      color: #991b1b;
+    }
+    .call-corner-status.danger .call-corner-dot {
+      background: var(--danger);
+      animation: pulse 1s infinite;
+    }
+
     @media (max-width: 600px) {
-      header { padding: 24px 0 20px; }
+      header { padding: 20px 0 16px; }
       .card { padding: 18px 16px; }
       .methods-grid { grid-template-columns: 1fr 1fr; }
+      .view-switch { display: none; }
     }
   </style>
 </head>
@@ -577,7 +833,13 @@
           <p>Detect AI-cloned &amp; synthetic voices in real time</p>
         </div>
       </div>
-      <span class="header-badge">Forensic Analysis</span>
+      <div class="header-right">
+        <div class="view-switch" role="group" aria-label="Interface mode">
+          <button class="view-btn active" id="viewDesktopBtn" type="button">Desktop</button>
+          <button class="view-btn" id="viewMobileBtn" type="button">Mobile</button>
+        </div>
+        <span class="header-badge">Forensic Analysis</span>
+      </div>
     </header>
 
     <!-- ── Input Panel ────────────────────────────────────── -->
@@ -590,6 +852,9 @@
         </button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="mic" id="tabMic">
           Live Mic
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="call" id="tabCall">
+          Live Call
         </button>
       </div>
 
@@ -638,6 +903,89 @@
           <p style="font-size:0.78rem;color:var(--text-muted);margin-top:12px;">
             Analysis updates automatically every ~0.6 seconds after 2 seconds of audio.
           </p>
+        </div>
+      </div>
+
+      <!-- Live Call Tab -->
+      <div class="tab-panel" id="panelCall">
+        <!-- Setup / Trigger Incoming Call -->
+        <div id="callSetupPanel">
+          <div class="call-setup-grid">
+            <div class="call-field">
+              <label for="callerNameInput">Caller Name</label>
+              <input class="call-input" id="callerNameInput" type="text" value="Bank Security Desk" />
+            </div>
+            <div class="call-field">
+              <label for="callSourceSelect">Call Audio Source</label>
+              <select class="call-select" id="callSourceSelect">
+                <option value="mic">Live Microphone (Real-time)</option>
+                <option value="file">Simulated Caller Audio File</option>
+              </select>
+            </div>
+          </div>
+          <div class="call-field" id="callerFileWrap" style="display:none;margin-bottom:14px;">
+            <label for="callerFileInput">Select Caller Audio (.mp3 / .wav / .m4a)</label>
+            <input class="call-input" id="callerFileInput" type="file" accept="audio/*" />
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="simulateCallBtn">Simulate Incoming Call</button>
+            <span style="font-size:0.78rem;color:var(--text-muted);">
+              Auto-monitors call audio in background and alerts with tone &amp; vibration if AI voice is detected.
+            </span>
+          </div>
+        </div>
+
+        <!-- Incoming Call (Ringing) -->
+        <div class="call-ringing-card" id="callRingingCard">
+          <div class="call-caller-header">
+            <div class="call-caller-meta">
+              <div class="call-avatar" id="ringAvatar">B</div>
+              <div>
+                <div class="call-caller-name" id="ringCallerName">Bank Security Desk</div>
+                <div class="call-caller-sub" id="ringCallerSub">Incoming call · +1 (555) 019-2834</div>
+              </div>
+            </div>
+            <span class="call-shield-pill">VoiceGuard Auto-Check Ready</span>
+          </div>
+          <div class="call-actions">
+            <button class="btn btn-accept" id="acceptCallBtn">Accept Call</button>
+            <button class="btn btn-danger" id="declineCallBtn">Decline</button>
+          </div>
+        </div>
+
+        <!-- Active Call Screen -->
+        <div class="call-active-card" id="callActiveCard">
+          <div class="call-corner-status" id="callCornerStatus" title="Background VoiceGuard status">
+            <span class="call-corner-dot" id="callCornerDot"></span>
+            <span id="callCornerLabel">Listening</span>
+          </div>
+
+          <div class="call-caller-header" style="padding-right: 110px;">
+            <div class="call-caller-meta">
+              <div class="call-avatar" id="activeAvatar">B</div>
+              <div>
+                <div class="call-caller-name" id="activeCallerName">Bank Security Desk</div>
+                <div class="call-caller-sub" id="activeCallTimer">Connected · 00:00</div>
+              </div>
+            </div>
+          </div>
+
+          <canvas id="callWaveCanvas" width="820" height="64" aria-label="Live call waveform"></canvas>
+
+          <div class="call-alert-popup" id="callAlertPopup" role="status">
+            <div>
+              <div class="call-alert-title" id="callAlertTitle">Warning: AI Voice Detected</div>
+              <div class="call-alert-detail" id="callAlertDetail">Synthetic voice patterns detected — phone vibrated twice.</div>
+            </div>
+            <strong id="callAlertScore" style="font-size:0.95rem;">—</strong>
+          </div>
+
+          <div class="call-actions">
+            <button class="btn btn-outline" id="muteCallBtn">Mute</button>
+            <button class="btn btn-danger" id="endCallBtn">End Call</button>
+          </div>
+
+          <div class="call-log-list" id="callLogList"></div>
         </div>
       </div>
     </div>
@@ -723,8 +1071,18 @@
   <script src="benford.js"></script>
   <script src="analyzer.js"></script>
   <script src="realtime.js"></script>
+  <script src="call.js"></script>
   <script>
   'use strict';
+
+  // Auto-detect backend URL: if served from port 8080 dev server, hit 5001; otherwise same origin
+  window.VOICEGUARD_API = window.location.port === '8080'
+    ? 'http://localhost:5001'
+    : window.location.origin;
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 
   // ── Tab switching ──────────────────────────────────────────────────────────
   document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -790,12 +1148,29 @@
     clearBtn.disabled = true;
 
     try {
-      const arrayBuffer = await selectedFile.arrayBuffer();
-      const audioCtx    = new (window.AudioContext || window.webkitAudioContext)();
-      const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-      audioCtx.close();
+      let result = null;
+      // Try Python librosa backend first for higher accuracy
+      try {
+        handleProgress('Sending audio to Python forensic engine…', 20);
+        const form = new FormData();
+        form.append('file', selectedFile, selectedFile.name || 'upload.wav');
+        const resp = await fetch(window.VOICEGUARD_API + '/analyze', { method: 'POST', body: form });
+        if (resp.ok) {
+          result = await resp.json();
+          handleProgress('Analysis complete.', 100);
+        }
+      } catch (_) {
+        // Backend offline; fall back to browser-only DSP
+      }
 
-      const result = await VoiceAnalyzer.analyze(audioBuffer, handleProgress);
+      if (!result) {
+        const arrayBuffer = await selectedFile.arrayBuffer();
+        const audioCtx    = new (window.AudioContext || window.webkitAudioContext)();
+        const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+        audioCtx.close();
+        result = await VoiceAnalyzer.analyze(audioBuffer, handleProgress);
+      }
+
       showResults(result);
     } catch (err) {
       showError('Analysis failed: ' + err.message);
@@ -858,6 +1233,164 @@
   });
 
   micStopBtn.addEventListener('click', () => RealtimeProcessor.stop());
+
+  // ── Hybrid View Switcher (Desktop / Mobile) ───────────────────────────────
+  const viewDesktopBtn = document.getElementById('viewDesktopBtn');
+  const viewMobileBtn  = document.getElementById('viewMobileBtn');
+  if (viewDesktopBtn && viewMobileBtn) {
+    viewDesktopBtn.addEventListener('click', () => {
+      document.body.classList.remove('mobile-view');
+      viewDesktopBtn.classList.add('active');
+      viewMobileBtn.classList.remove('active');
+      resizeWaveCanvas();
+      resizeCallWaveCanvas();
+    });
+    viewMobileBtn.addEventListener('click', () => {
+      document.body.classList.add('mobile-view');
+      viewMobileBtn.classList.add('active');
+      viewDesktopBtn.classList.remove('active');
+      resizeWaveCanvas();
+      resizeCallWaveCanvas();
+    });
+  }
+
+  // ── Live Call Monitor ─────────────────────────────────────────────────────
+  const callCornerStatus = document.getElementById('callCornerStatus');
+  const callCornerLabel  = document.getElementById('callCornerLabel');
+  const callSetupPanel   = document.getElementById('callSetupPanel');
+  const callRingingCard  = document.getElementById('callRingingCard');
+  const callActiveCard   = document.getElementById('callActiveCard');
+  const callerNameInput  = document.getElementById('callerNameInput');
+  const callSourceSelect = document.getElementById('callSourceSelect');
+  const callerFileWrap   = document.getElementById('callerFileWrap');
+  const callerFileInput  = document.getElementById('callerFileInput');
+  const simulateCallBtn  = document.getElementById('simulateCallBtn');
+  const acceptCallBtn    = document.getElementById('acceptCallBtn');
+  const declineCallBtn   = document.getElementById('declineCallBtn');
+  const muteCallBtn      = document.getElementById('muteCallBtn');
+  const endCallBtn       = document.getElementById('endCallBtn');
+  const callWaveCanvas   = document.getElementById('callWaveCanvas');
+  const callAlertPopup   = document.getElementById('callAlertPopup');
+  const callAlertTitle   = document.getElementById('callAlertTitle');
+  const callAlertDetail  = document.getElementById('callAlertDetail');
+  const callAlertScore   = document.getElementById('callAlertScore');
+  const callLogList      = document.getElementById('callLogList');
+  const activeCallTimer  = document.getElementById('activeCallTimer');
+
+  function formatCallTime(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function resizeCallWaveCanvas() {
+    const rect = callWaveCanvas.getBoundingClientRect();
+    if (!rect.width) return;
+    const dpr = window.devicePixelRatio || 1;
+    callWaveCanvas.width  = rect.width * dpr;
+    callWaveCanvas.height = rect.height * dpr;
+    callWaveCanvas.getContext('2d').scale(dpr, dpr);
+  }
+
+  callSourceSelect.addEventListener('change', () => {
+    callerFileWrap.style.display = callSourceSelect.value === 'file' ? 'block' : 'none';
+  });
+
+  simulateCallBtn.addEventListener('click', () => {
+    clearError();
+    if (callSourceSelect.value === 'file' && !callerFileInput.files[0]) {
+      showError('Please choose a caller audio file to simulate the incoming call.');
+      return;
+    }
+    const name = (callerNameInput.value || 'Unknown Caller').trim();
+    CallMonitor.simulateIncoming(name, '+1 (555) 019-2834');
+  });
+
+  acceptCallBtn.addEventListener('click', async () => {
+    const file = callSourceSelect.value === 'file' ? (callerFileInput.files[0] || null) : null;
+    callRingingCard.classList.remove('visible');
+    callActiveCard.classList.add('visible');
+    resizeCallWaveCanvas();
+    await CallMonitor.acceptCall(callWaveCanvas, file);
+  });
+
+  declineCallBtn.addEventListener('click', () => CallMonitor.declineCall());
+  endCallBtn.addEventListener('click', () => CallMonitor.endCall());
+  muteCallBtn.addEventListener('click', () => {
+    const muted = CallMonitor.toggleMute();
+    muteCallBtn.textContent = muted ? 'Unmute' : 'Mute';
+  });
+
+  CallMonitor.on('ringing', ({ callerName, callerNumber }) => {
+    callSetupPanel.style.display = 'none';
+    callRingingCard.classList.add('visible');
+    document.getElementById('ringCallerName').textContent = callerName;
+    document.getElementById('ringCallerSub').textContent  = `Incoming call · ${callerNumber}`;
+    document.getElementById('ringAvatar').textContent     = callerName.charAt(0).toUpperCase();
+    document.getElementById('activeCallerName').textContent = callerName;
+    document.getElementById('activeAvatar').textContent     = callerName.charAt(0).toUpperCase();
+  });
+
+  CallMonitor.on('accepted', ({ mode }) => {
+    hideResults();
+    callLogList.innerHTML = '';
+    activeCallTimer.textContent = `Connected (${mode}) · 00:00`;
+    callCornerStatus.className = 'call-corner-status';
+    callCornerLabel.textContent = 'Listening';
+    callAlertPopup.className = 'call-alert-popup';
+  });
+
+  CallMonitor.on('tick', (sec) => {
+    const mode = callSourceSelect.value === 'file' ? 'Caller Stream' : 'Live Mic';
+    activeCallTimer.textContent = `Connected (${mode}) · ${formatCallTime(sec)}`;
+  });
+
+  CallMonitor.on('checking', () => {
+    if (!callCornerStatus.classList.contains('genuine') && !callCornerStatus.classList.contains('danger')) {
+      callCornerLabel.textContent = 'Checking…';
+    }
+  });
+
+  CallMonitor.on('checkResult', (result) => {
+    const score = result.overall;
+    const label = result.verdict ? result.verdict.label : 'Unknown';
+
+    if (score <= 60) {
+      // Non-genuine / AI voice: Red sign in corner + phone vibrates twice + alert popup
+      callCornerStatus.className = 'call-corner-status danger';
+      callCornerLabel.textContent = `⚠ AI (${score})`;
+      callAlertPopup.className = 'call-alert-popup visible danger';
+      callAlertTitle.textContent  = `⚠ ${label} Detected`;
+      callAlertDetail.textContent = 'Voice is not genuine — phone vibrated twice.';
+      callAlertScore.textContent  = `${score}/100`;
+    } else {
+      // Genuine voice: clean green dot in corner, no intrusive popup
+      callCornerStatus.className = 'call-corner-status genuine';
+      callCornerLabel.textContent = 'Genuine';
+      callAlertPopup.className = 'call-alert-popup';
+    }
+
+    const row = document.createElement('div');
+    row.className = 'call-log-item';
+    row.innerHTML = `<span>${new Date().toLocaleTimeString()} · ${label}</span><strong>${score}/100</strong>`;
+    callLogList.prepend(row);
+
+    showResults(result);
+  });
+
+  CallMonitor.on('declined', () => {
+    callRingingCard.classList.remove('visible');
+    callSetupPanel.style.display = 'block';
+  });
+
+  CallMonitor.on('ended', () => {
+    callRingingCard.classList.remove('visible');
+    callActiveCard.classList.remove('visible');
+    callSetupPanel.style.display = 'block';
+    muteCallBtn.textContent = 'Mute';
+  });
+
+  CallMonitor.on('error', (msg) => showError(msg));
 
   // ── Progress UI ───────────────────────────────────────────────────────────
   const STEP_KEYWORDS = [
@@ -1014,6 +1547,14 @@
         detail: `${scores.rhythm.pauseCount} pauses · CV ${scores.rhythm.pauseCV}`,
       },
     ];
+
+    if (scores.neural && scores.neural.available) {
+      methods.unshift({
+        name:   'Neural Deepfake Model',
+        score:  scores.neural.neuralScore,
+        detail: `Real ${(scores.neural.realProb * 100).toFixed(1)}% · Fake ${(scores.neural.fakeProb * 100).toFixed(1)}%`,
+      });
+    }
 
     grid.innerHTML = methods.map(m => `
       <div class="method-card">
